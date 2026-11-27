@@ -84,8 +84,10 @@ type trackMeta struct {
 	ID       string
 	Title    string
 	Artist   string
+	ArtistID string
 	Artists  []string
 	Album    string
+	AlbumID  string
 	Duration int // seconds
 	Cover    string
 	ISRC     string
@@ -550,12 +552,24 @@ func (t tidalV1Track) toMeta() trackMeta {
 	if len(artists) == 0 && primaryArtist != "" {
 		artists = []string{primaryArtist}
 	}
+	artistID := ""
+	if t.Artist.ID != 0 {
+		artistID = strconv.FormatInt(t.Artist.ID, 10)
+	} else if len(t.Artists) > 0 && t.Artists[0].ID != 0 {
+		artistID = strconv.FormatInt(t.Artists[0].ID, 10)
+	}
+	albumID := ""
+	if t.Album.ID != 0 {
+		albumID = strconv.FormatInt(t.Album.ID, 10)
+	}
 	return trackMeta{
 		ID:       strconv.FormatInt(t.ID, 10),
 		Title:    title,
 		Artist:   primaryArtist,
+		ArtistID: artistID,
 		Artists:  artists,
 		Album:    strings.TrimSpace(t.Album.Title),
+		AlbumID:  albumID,
 		Duration: t.Duration,
 		Cover:    CoverURL(t.Album.Cover, "320"),
 		ISRC:     strings.TrimSpace(t.ISRC),
@@ -681,7 +695,9 @@ func (p *Provider) cacheAndConvertMetas(metas []trackMeta) []library.Track {
 			ID:       m.ID,
 			Title:    m.Title,
 			Artist:   m.Artist,
+			ArtistID: m.ArtistID,
 			Album:    album,
+			AlbumID:  m.AlbumID,
 			Duration: m.Duration,
 			Cover:    m.Cover,
 		})
@@ -1084,6 +1100,7 @@ type monochromeTrackItem struct {
 	TrackID      string   `json:"trackId"`
 	RecordingID  string   `json:"recordingId"`
 	Title        string   `json:"title"`
+	ArtistIDs    []string `json:"artistIds"`
 	ArtistNames  []string `json:"artistNames"`
 	ReleaseID    string   `json:"releaseId"`
 	AlbumTitle   string   `json:"albumTitle"`
@@ -1114,13 +1131,23 @@ func (m monochromeTrackItem) toMeta() trackMeta {
 	if len(m.ArtistNames) > 0 && strings.TrimSpace(m.ArtistNames[0]) != "" {
 		artist = strings.TrimSpace(m.ArtistNames[0])
 	}
+	artistID := ""
+	if len(m.ArtistIDs) > 0 && strings.TrimSpace(m.ArtistIDs[0]) != "" {
+		artistID = "mono:" + strings.TrimSpace(m.ArtistIDs[0])
+	}
+	albumID := ""
+	if strings.TrimSpace(m.ReleaseID) != "" {
+		albumID = "mono:" + strings.TrimSpace(m.ReleaseID)
+	}
 	album := firstNonEmpty(strings.TrimSpace(m.AlbumTitle), strings.TrimSpace(m.ReleaseTitle))
 	return trackMeta{
 		ID:       m.canonicalID(),
 		Title:    strings.TrimSpace(m.Title),
 		Artist:   artist,
+		ArtistID: artistID,
 		Artists:  m.ArtistNames,
 		Album:    album,
+		AlbumID:  albumID,
 		Duration: m.durationSeconds(),
 		Cover:    CoverURL(firstNonEmpty(m.Artwork, m.Cover), "320"),
 		ISRC:     strings.TrimSpace(m.ISRC),

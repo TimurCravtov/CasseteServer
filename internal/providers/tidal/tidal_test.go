@@ -229,3 +229,77 @@ func TestProviderHiFiInstanceFailover(t *testing.T) {
 		t.Fatalf("unexpected stream body: %q", string(body))
 	}
 }
+
+func TestProviderArtistAndAlbum(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/oauth2/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"test-token","expires_in":3600}`))
+
+		case r.URL.Path == "/v1/artists/64518":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":64518,"name":"Radiohead","picture":"2fecc844-307f-4dd6-9e13-81e406d62d9c","popularity":89}`))
+
+		case r.URL.Path == "/v1/artists/64518/toptracks":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[{"id":58990486,"title":"Creep","duration":239,"artist":{"id":64518,"name":"Radiohead"},"album":{"id":58990484,"title":"Pablo Honey","cover":"ccc50c5e-b347-4faa-9524-924dc8f071fc"}}]}`))
+
+		case r.URL.Path == "/v1/artists/64518/albums":
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("filter") == "EPSANDSINGLES" {
+				_, _ = w.Write([]byte(`{"items":[{"id":999,"title":"Spectre","releaseDate":"2015-12-25","numberOfTracks":1,"type":"SINGLE","cover":"aaaa1111-2222-3333-4444-555555555555"}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"items":[
+					{"id":58990484,"title":"Pablo Honey","releaseDate":"1993-02-22","numberOfTracks":12,"type":"ALBUM","explicit":false,"cover":"ccc50c5e-b347-4faa-9524-924dc8f071fc"},
+					{"id":58990485,"title":"Pablo Honey","releaseDate":"1993-02-22","numberOfTracks":12,"type":"ALBUM","explicit":true,"cover":"ccc50c5e-b347-4faa-9524-924dc8f071fc"},
+					{"id":60215409,"title":"A Moon Shaped Pool","releaseDate":"2016-05-08","numberOfTracks":11,"type":"ALBUM","cover":"7dbf9462-427d-4109-8089-b4206ee4d9a4"}
+				]}`))
+			}
+
+		case r.URL.Path == "/v1/albums/60215409":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":60215409,"title":"A Moon Shaped Pool","releaseDate":"2016-05-08","numberOfTracks":11,"type":"ALBUM","cover":"7dbf9462-427d-4109-8089-b4206ee4d9a4","artist":{"id":64518,"name":"Radiohead"}}`))
+
+		case r.URL.Path == "/v1/albums/60215409/tracks":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[{"id":60215410,"title":"Burn the Witch","duration":220,"artist":{"id":64518,"name":"Radiohead"},"album":{"id":60215409,"title":"A Moon Shaped Pool"}}]}`))
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	p := New(Options{
+		AuthURL:  srv.URL + "/v1/oauth2/token",
+		APIV1URL: srv.URL + "/v1",
+		CacheDir: t.TempDir(),
+	})
+
+	artist, err := p.Artist(context.Background(), "64518")
+	if err != nil {
+		t.Fatalf("Artist failed: %v", err)
+	}
+	if artist.Name != "Radiohead" || artist.Popularity != 89 {
+		t.Fatalf("unexpected artist: %+v", artist)
+	}
+	if len(artist.PopularTracks) != 1 || artist.PopularTracks[0].Title != "Creep" {
+		t.Fatalf("unexpected popular tracks: %+v", artist.PopularTracks)
+	}
+	// Duplicate Pablo Honey should be deduplicated to 1 (preferring explicit) + sorted newest-first.
+	if len(artist.Albums) != 2 || artist.Albums[0].Title != "A Moon Shaped Pool" || artist.Albums[1].ID != "58990485" {
+		t.Fatalf("unexpected albums: %+v", artist.Albums)
+	}
+	if len(artist.Singles) != 1 || artist.Singles[0].Title != "Spectre" {
+		t.Fatalf("unexpected singles: %+v", artist.Singles)
+	}
+
+	album, err := p.Album(context.Background(), "60215409")
+	if err != nil {
+		t.Fatalf("Album failed: %v", err)
+	}
+	if album.Title != "A Moon Shaped Pool" || len(album.Tracks) != 1 || album.Tracks[0].Cover == "" {
+		t.Fatalf("unexpected album: %+v", album)
+	}
+}
