@@ -1,7 +1,7 @@
 // Package demo is a placeholder provider with a made-up catalog. Every track
 // streams one of the freely available SoundHelix example songs
 // (https://www.soundhelix.com/audio-examples) so the client has real audio to
-// play until real sources (Tilda, Google Drive, ...) are wired in.
+// play alongside real sources (Tidal, Google Drive, ...).
 package demo
 
 import (

@@ -15,6 +15,7 @@ import (
 	"github.com/cassete/cassete/server/internal/api"
 	"github.com/cassete/cassete/server/internal/library"
 	"github.com/cassete/cassete/server/internal/providers/demo"
+	"github.com/cassete/cassete/server/internal/providers/tidal"
 )
 
 func main() {
@@ -25,7 +26,8 @@ func main() {
 
 	lib := library.New(
 		demo.New(),
-		// Future providers: tilda.New(...), gdrive.New(...)
+		tidal.New(),
+		// Future providers: gdrive.New(...)
 	)
 
 	srv := &http.Server{
