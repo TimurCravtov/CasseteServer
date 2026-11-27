@@ -112,16 +112,18 @@ func (c *audioCache) getOrStart(ctx context.Context, streamURL string) (*cacheEn
 	entry.cond = sync.NewCond(&entry.mu)
 
 	// If the completed file already exists on disk from a previous run, reuse it.
-	if info, err := os.Stat(filePath); err == nil && info.Size() > 0 {
-		entry.contentType = "audio/flac"
-		entry.totalSize = info.Size()
-		entry.written = info.Size()
-		entry.done = true
-		entry.lastModified = info.ModTime().UTC().Format(http.TimeFormat)
-		close(entry.ready)
-		c.entries[key] = entry
-		c.mu.Unlock()
-		return entry, nil
+	if _, okErr := os.Stat(filePath + ".ok"); okErr == nil {
+		if info, err := os.Stat(filePath); err == nil && info.Size() > 0 {
+			entry.contentType = "audio/flac"
+			entry.totalSize = info.Size()
+			entry.written = info.Size()
+			entry.done = true
+			entry.lastModified = info.ModTime().UTC().Format(http.TimeFormat)
+			close(entry.ready)
+			c.entries[key] = entry
+			c.mu.Unlock()
+			return entry, nil
+		}
 	}
 
 	c.entries[key] = entry
@@ -191,8 +193,8 @@ func (c *audioCache) download(streamURL string, entry *cacheEntry) {
 	}
 	defer resp.Body.Close()
 
-	tmpPath := entry.filePath + ".part"
-	f, err := os.Create(tmpPath)
+	_ = os.Remove(entry.filePath + ".ok")
+	f, err := os.Create(entry.filePath)
 	if err != nil {
 		entry.headerErr = fmt.Errorf("create audio cache file: %w", err)
 		close(entry.ready)
@@ -208,11 +210,6 @@ func (c *audioCache) download(streamURL string, entry *cacheEntry) {
 	entry.totalSize = resp.ContentLength
 	entry.etag = resp.Header.Get("ETag")
 	entry.lastModified = resp.Header.Get("Last-Modified")
-
-	// Point readers at the active .part file while downloading.
-	entry.mu.Lock()
-	entry.filePath = tmpPath
-	entry.mu.Unlock()
 	close(entry.ready)
 
 	buf := make([]byte, 32*1024)
@@ -244,7 +241,7 @@ func (c *audioCache) download(streamURL string, entry *cacheEntry) {
 	}
 
 	if dlErr != nil {
-		_ = os.Remove(tmpPath)
+		_ = os.Remove(entry.filePath)
 		entry.mu.Lock()
 		entry.dlErr = dlErr
 		entry.done = true
@@ -254,19 +251,7 @@ func (c *audioCache) download(streamURL string, entry *cacheEntry) {
 		return
 	}
 
-	finalPath := strings.TrimSuffix(tmpPath, ".part")
-	if err := os.Rename(tmpPath, finalPath); err == nil {
-		entry.mu.Lock()
-		entry.filePath = finalPath
-		entry.done = true
-		if entry.totalSize < 0 {
-			entry.totalSize = entry.written
-		}
-		entry.cond.Broadcast()
-		entry.mu.Unlock()
-		return
-	}
-
+	_ = os.WriteFile(entry.filePath+".ok", []byte("ok"), 0o644)
 	entry.mu.Lock()
 	entry.done = true
 	if entry.totalSize < 0 {
