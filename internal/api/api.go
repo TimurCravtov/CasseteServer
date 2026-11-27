@@ -1,7 +1,7 @@
 // Package api exposes the library over HTTP.
 //
 //	GET /api/health               -> {"status":"ok"}
-//	GET /api/tracks               -> [Track, ...]
+//	GET /api/tracks[?q=...]       -> [Track, ...]
 //	GET /api/tracks/{id}/stream   -> audio bytes (supports Range for seeking)
 package api
 
@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/cassete/cassete/server/internal/library"
 )
@@ -37,7 +38,15 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listTracks(w http.ResponseWriter, r *http.Request) {
-	tracks, err := s.lib.Tracks(r.Context())
+	var (
+		tracks []library.Track
+		err    error
+	)
+	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+		tracks, err = s.lib.Search(r.Context(), q)
+	} else {
+		tracks, err = s.lib.Tracks(r.Context())
+	}
 	if err != nil {
 		s.log.Error("list tracks", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not list tracks"})
@@ -78,6 +87,12 @@ func (s *Server) streamTrack(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Accept-Ranges", "bytes")
 	}
 	w.WriteHeader(st.StatusCode)
+	if r.Method == http.MethodHead {
+		return
+	}
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
 
 	if _, err := io.Copy(w, st.Body); err != nil && r.Context().Err() == nil {
 		s.log.Warn("stream interrupted", "id", id, "err", err)
