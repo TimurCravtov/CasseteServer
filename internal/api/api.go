@@ -3,6 +3,8 @@
 //	GET /api/health               -> {"status":"ok"}
 //	GET /api/tracks[?q=...]       -> [Track, ...]
 //	GET /api/tracks/{id}/stream   -> audio bytes (supports Range for seeking)
+//	GET /api/artists/{id}         -> Artist (popular tracks, albums, singles)
+//	GET /api/albums/{id}          -> AlbumDetail (album metadata + tracks)
 package api
 
 import (
@@ -30,6 +32,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/tracks", s.listTracks)
 	mux.HandleFunc("GET /api/tracks/{id}/stream", s.streamTrack)
+	mux.HandleFunc("GET /api/artists/{id}", s.getArtist)
+	mux.HandleFunc("GET /api/albums/{id}", s.getAlbum)
 	return withCORS(mux)
 }
 
@@ -97,6 +101,36 @@ func (s *Server) streamTrack(w http.ResponseWriter, r *http.Request) {
 	if _, err := io.Copy(w, st.Body); err != nil && r.Context().Err() == nil {
 		s.log.Warn("stream interrupted", "id", id, "err", err)
 	}
+}
+
+func (s *Server) getArtist(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	artist, err := s.lib.Artist(r.Context(), id)
+	if errors.Is(err, library.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "artist not found"})
+		return
+	}
+	if err != nil {
+		s.log.Error("get artist", "id", id, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not load artist"})
+		return
+	}
+	writeJSON(w, http.StatusOK, artist)
+}
+
+func (s *Server) getAlbum(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	album, err := s.lib.Album(r.Context(), id)
+	if errors.Is(err, library.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "album not found"})
+		return
+	}
+	if err != nil {
+		s.log.Error("get album", "id", id, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not load album"})
+		return
+	}
+	writeJSON(w, http.StatusOK, album)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

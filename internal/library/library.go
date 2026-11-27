@@ -13,7 +13,7 @@ import (
 	"sync"
 )
 
-// ErrNotFound is returned when a track does not exist in any provider.
+// ErrNotFound is returned when a track, artist, or album does not exist in any provider.
 var ErrNotFound = errors.New("track not found")
 
 // Track is a single playable item, as exposed to clients.
@@ -21,10 +21,43 @@ type Track struct {
 	ID       string `json:"id"` // globally unique: "<provider>:<local id>"
 	Title    string `json:"title"`
 	Artist   string `json:"artist"`
+	ArtistID string `json:"artistId,omitempty"` // globally unique: "<provider>:<local artist id>"
 	Album    string `json:"album"`
-	Duration int    `json:"duration"`        // seconds; 0 if unknown
-	Cover    string `json:"cover,omitempty"` // album cover image URL
-	Source   string `json:"source"`          // provider name, e.g. "demo", "tidal"
+	AlbumID  string `json:"albumId,omitempty"` // globally unique: "<provider>:<local album id>"
+	Duration int    `json:"duration"`          // seconds; 0 if unknown
+	Cover    string `json:"cover,omitempty"`   // album cover image URL
+	Source   string `json:"source"`            // provider name, e.g. "demo", "tidal"
+}
+
+// Album is a release entry as exposed on artist pages and album detail views.
+type Album struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Artist      string `json:"artist"`
+	ArtistID    string `json:"artistId,omitempty"`
+	ReleaseDate string `json:"releaseDate,omitempty"`
+	TrackCount  int    `json:"trackCount,omitempty"`
+	Type        string `json:"type,omitempty"` // "ALBUM", "EP", "SINGLE"
+	Cover       string `json:"cover,omitempty"`
+	Source      string `json:"source"`
+}
+
+// Artist is an artist profile page with popular tracks and discography.
+type Artist struct {
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	Picture       string  `json:"picture,omitempty"`
+	Popularity    int     `json:"popularity,omitempty"`
+	Source        string  `json:"source"`
+	PopularTracks []Track `json:"popularTracks"`
+	Albums        []Album `json:"albums"`
+	Singles       []Album `json:"singles"`
+}
+
+// AlbumDetail is an album with its full track listing.
+type AlbumDetail struct {
+	Album
+	Tracks []Track `json:"tracks"`
 }
 
 // Stream is an open audio stream for a track. It mirrors the parts of an HTTP
@@ -51,6 +84,18 @@ type Provider interface {
 // searched by filtering their Tracks list.
 type Searcher interface {
 	Search(ctx context.Context, query string) ([]Track, error)
+}
+
+// ArtistProvider is an optional interface implemented by providers that expose
+// rich artist pages with popular tracks and discography.
+type ArtistProvider interface {
+	Artist(ctx context.Context, localID string) (*Artist, error)
+}
+
+// AlbumProvider is an optional interface implemented by providers that expose
+// full album tracklists.
+type AlbumProvider interface {
+	Album(ctx context.Context, localID string) (*AlbumDetail, error)
 }
 
 // Library aggregates multiple providers behind one catalog.
@@ -81,9 +126,7 @@ func (l *Library) Tracks(ctx context.Context) ([]Track, error) {
 			return nil, fmt.Errorf("provider %s: %w", n, err)
 		}
 		for _, t := range tracks {
-			t.ID = n + ":" + t.ID
-			t.Source = n
-			all = append(all, t)
+			all = append(all, qualifyTrack(n, t))
 		}
 	}
 	return all, nil
@@ -126,12 +169,137 @@ func (l *Library) Search(ctx context.Context, query string) ([]Track, error) {
 			}
 		}
 		for _, t := range tracks {
-			t.ID = n + ":" + t.ID
-			t.Source = n
-			all = append(all, t)
+			all = append(all, qualifyTrack(n, t))
 		}
 	}
 	return all, nil
+}
+
+// Artist returns an artist's profile, popular tracks, and albums.
+func (l *Library) Artist(ctx context.Context, id string) (*Artist, error) {
+	name, localID, ok := strings.Cut(id, ":")
+	if !ok {
+		return nil, ErrNotFound
+	}
+	l.mu.RLock()
+	p, ok := l.providers[name]
+	l.mu.RUnlock()
+	if !ok {
+		return nil, ErrNotFound
+	}
+
+	if ap, ok := p.(ArtistProvider); ok {
+		a, err := ap.Artist(ctx, localID)
+		if err != nil {
+			return nil, err
+		}
+		return qualifyArtist(name, a), nil
+	}
+
+	// Synthesize an artist page from providers without a native ArtistProvider (e.g. demo).
+	tracks, err := p.Tracks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		artistName string
+		matched    []Track
+		albumOrder []string
+		albumMap   = make(map[string]*Album)
+	)
+	for _, raw := range tracks {
+		qt := qualifyTrack(name, raw)
+		if qt.ArtistID != id {
+			continue
+		}
+		if artistName == "" {
+			artistName = qt.Artist
+		}
+		matched = append(matched, qt)
+		if qt.AlbumID != "" {
+			if alb, exists := albumMap[qt.AlbumID]; exists {
+				alb.TrackCount++
+			} else {
+				albumOrder = append(albumOrder, qt.AlbumID)
+				albumMap[qt.AlbumID] = &Album{
+					ID:         qt.AlbumID,
+					Title:      qt.Album,
+					Artist:     qt.Artist,
+					ArtistID:   qt.ArtistID,
+					TrackCount: 1,
+					Type:       "ALBUM",
+					Cover:      qt.Cover,
+					Source:     name,
+				}
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return nil, ErrNotFound
+	}
+	albums := make([]Album, 0, len(albumOrder))
+	for _, aid := range albumOrder {
+		albums = append(albums, *albumMap[aid])
+	}
+	return &Artist{
+		ID:            id,
+		Name:          artistName,
+		Source:        name,
+		PopularTracks: matched,
+		Albums:        albums,
+		Singles:       []Album{},
+	}, nil
+}
+
+// Album returns an album's metadata and full tracklist.
+func (l *Library) Album(ctx context.Context, id string) (*AlbumDetail, error) {
+	name, localID, ok := strings.Cut(id, ":")
+	if !ok {
+		return nil, ErrNotFound
+	}
+	l.mu.RLock()
+	p, ok := l.providers[name]
+	l.mu.RUnlock()
+	if !ok {
+		return nil, ErrNotFound
+	}
+
+	if ap, ok := p.(AlbumProvider); ok {
+		alb, err := ap.Album(ctx, localID)
+		if err != nil {
+			return nil, err
+		}
+		return qualifyAlbumDetail(name, alb), nil
+	}
+
+	tracks, err := p.Tracks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var matched []Track
+	for _, raw := range tracks {
+		qt := qualifyTrack(name, raw)
+		if qt.AlbumID == id {
+			matched = append(matched, qt)
+		}
+	}
+	if len(matched) == 0 {
+		return nil, ErrNotFound
+	}
+	first := matched[0]
+	return &AlbumDetail{
+		Album: Album{
+			ID:         id,
+			Title:      first.Album,
+			Artist:     first.Artist,
+			ArtistID:   first.ArtistID,
+			TrackCount: len(matched),
+			Type:       "ALBUM",
+			Cover:      first.Cover,
+			Source:     name,
+		},
+		Tracks: matched,
+	}, nil
 }
 
 func (l *Library) sortedProviderNames() []string {
@@ -147,6 +315,89 @@ func matchesQuery(t Track, qLower string) bool {
 	return strings.Contains(strings.ToLower(t.Title), qLower) ||
 		strings.Contains(strings.ToLower(t.Artist), qLower) ||
 		strings.Contains(strings.ToLower(t.Album), qLower)
+}
+
+func qualifyID(provider, localID string) string {
+	if localID == "" {
+		return ""
+	}
+	if strings.HasPrefix(localID, provider+":") {
+		return localID
+	}
+	return provider + ":" + localID
+}
+
+func slugID(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	prevDash := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevDash = false
+		} else if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	return strings.TrimRight(b.String(), "-")
+}
+
+func qualifyTrack(provider string, t Track) Track {
+	t.ID = qualifyID(provider, t.ID)
+	t.Source = provider
+	if t.ArtistID != "" {
+		t.ArtistID = qualifyID(provider, t.ArtistID)
+	} else if t.Artist != "" {
+		t.ArtistID = qualifyID(provider, slugID(t.Artist))
+	}
+	if t.AlbumID != "" {
+		t.AlbumID = qualifyID(provider, t.AlbumID)
+	} else if t.Album != "" {
+		t.AlbumID = qualifyID(provider, slugID(t.Album))
+	}
+	return t
+}
+
+func qualifyAlbum(provider string, a Album) Album {
+	a.ID = qualifyID(provider, a.ID)
+	a.Source = provider
+	if a.ArtistID != "" {
+		a.ArtistID = qualifyID(provider, a.ArtistID)
+	} else if a.Artist != "" {
+		a.ArtistID = qualifyID(provider, slugID(a.Artist))
+	}
+	return a
+}
+
+func qualifyArtist(provider string, a *Artist) *Artist {
+	out := *a
+	out.ID = qualifyID(provider, out.ID)
+	out.Source = provider
+	out.PopularTracks = make([]Track, len(a.PopularTracks))
+	for i, t := range a.PopularTracks {
+		out.PopularTracks[i] = qualifyTrack(provider, t)
+	}
+	out.Albums = make([]Album, len(a.Albums))
+	for i, alb := range a.Albums {
+		out.Albums[i] = qualifyAlbum(provider, alb)
+	}
+	out.Singles = make([]Album, len(a.Singles))
+	for i, alb := range a.Singles {
+		out.Singles[i] = qualifyAlbum(provider, alb)
+	}
+	return &out
+}
+
+func qualifyAlbumDetail(provider string, a *AlbumDetail) *AlbumDetail {
+	out := &AlbumDetail{
+		Album:  qualifyAlbum(provider, a.Album),
+		Tracks: make([]Track, len(a.Tracks)),
+	}
+	for i, t := range a.Tracks {
+		out.Tracks[i] = qualifyTrack(provider, t)
+	}
+	return out
 }
 
 // Open resolves a global track ID to its provider and opens the stream.
