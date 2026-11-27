@@ -1,0 +1,9 @@
+# Binaries
+*.exe
+/cassete
+/bin/
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
