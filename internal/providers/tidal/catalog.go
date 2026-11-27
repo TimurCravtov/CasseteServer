@@ -248,7 +248,7 @@ func (p *Provider) Album(ctx context.Context, localID string) (*library.AlbumDet
 
 	go func() {
 		defer wg.Done()
-		u := fmt.Sprintf("%s/albums/%s/tracks?countryCode=%s&limit=100", p.apiV1URL, url.PathEscape(localID), url.QueryEscape(p.countryCode))
+		u := fmt.Sprintf("%s/albums/%s/tracks?countryCode=%s&limit=50", p.apiV1URL, url.PathEscape(localID), url.QueryEscape(p.countryCode))
 		resp, err := p.fetchAuthenticated(ctx, u)
 		if err != nil {
 			tracksErr = err
