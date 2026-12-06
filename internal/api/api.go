@@ -13,7 +13,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/cassete/cassete/server/internal/library"
 )
@@ -34,6 +36,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tracks/{id}/stream", s.streamTrack)
 	mux.HandleFunc("GET /api/artists/{id}", s.getArtist)
 	mux.HandleFunc("GET /api/albums/{id}", s.getAlbum)
+	mux.HandleFunc("GET /api/cover", s.proxyCover)
 	return withCORS(mux)
 }
 
@@ -70,6 +73,12 @@ var streamHeaders = []string{
 
 func (s *Server) streamTrack(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if bitrate, ok := mp3BitrateForQuality(r.URL.Query().Get("quality")); ok {
+		if s.streamTranscodedMP3(w, r, id, bitrate) {
+			return
+		}
+	}
+
 	st, err := s.lib.Open(r.Context(), id, r.Header.Get("Range"))
 	if errors.Is(err, library.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "track not found"})
@@ -98,7 +107,7 @@ func (s *Server) streamTrack(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 
-	if _, err := io.Copy(w, st.Body); err != nil && r.Context().Err() == nil {
+	if _, err := io.Copy(&flushingWriter{w: w}, st.Body); err != nil && r.Context().Err() == nil {
 		s.log.Warn("stream interrupted", "id", id, "err", err)
 	}
 }
@@ -131,6 +140,40 @@ func (s *Server) getAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, album)
+}
+
+var coverClient = &http.Client{Timeout: 8 * time.Second}
+
+// proxyCover proxies album artwork from allowed hosts with CORS headers so the
+// client can sample dominant colors on a <canvas>.
+func (s *Server) proxyCover(w http.ResponseWriter, r *http.Request) {
+	raw := strings.TrimSpace(r.URL.Query().Get("url"))
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || (u.Host != "resources.tidal.com" && u.Host != "tracks.monochrome.st") {
+		http.Error(w, "invalid cover url", http.StatusBadRequest)
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	resp, err := coverClient.Do(req)
+	if err != nil {
+		http.Error(w, "cover fetch failed", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		w.WriteHeader(resp.StatusCode)
+		return
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 2<<20))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
