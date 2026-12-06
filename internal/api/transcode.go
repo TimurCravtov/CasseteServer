@@ -64,19 +64,27 @@ func (s *Server) streamTranscodedMP3(w http.ResponseWriter, r *http.Request, id,
 	}
 	defer st.Body.Close()
 
-	cmd := exec.CommandContext(
-		r.Context(),
-		ffmpegPath,
+	args := []string{
 		"-hide_banner",
 		"-loglevel", "error",
+		"-probesize", "32768",
+		"-analyzeduration", "0",
+		"-fflags", "+nobuffer",
+	}
+	if strings.Contains(strings.ToLower(st.Header.Get("Content-Type")), "flac") {
+		args = append(args, "-f", "flac")
+	}
+	args = append(args,
 		"-i", "pipe:0",
 		"-vn",
 		"-c:a", "libmp3lame",
 		"-b:a", bitrate,
+		"-compression_level", "7",
 		"-flush_packets", "1",
 		"-f", "mp3",
 		"pipe:1",
 	)
+	cmd := exec.CommandContext(r.Context(), ffmpegPath, args...)
 	cmd.Stdin = st.Body
 
 	stdout, err := cmd.StdoutPipe()

@@ -8,6 +8,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,18 +16,25 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cassete/cassete/server/internal/library"
 )
 
 type Server struct {
-	lib *library.Library
-	log *slog.Logger
+	lib        *library.Library
+	log        *slog.Logger
+	prefetchMu sync.Mutex
+	prefetchIn map[string]time.Time
 }
 
 func New(lib *library.Library, log *slog.Logger) *Server {
-	return &Server{lib: lib, log: log}
+	return &Server{
+		lib:        lib,
+		log:        log,
+		prefetchIn: make(map[string]time.Time),
+	}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -34,6 +42,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/tracks", s.listTracks)
 	mux.HandleFunc("GET /api/tracks/{id}/stream", s.streamTrack)
+	mux.HandleFunc("GET /api/tracks/{id}/prefetch", s.prefetchTrack)
 	mux.HandleFunc("GET /api/artists/{id}", s.getArtist)
 	mux.HandleFunc("GET /api/albums/{id}", s.getAlbum)
 	mux.HandleFunc("GET /api/cover", s.proxyCover)
@@ -110,6 +119,36 @@ func (s *Server) streamTrack(w http.ResponseWriter, r *http.Request) {
 	if _, err := io.Copy(&flushingWriter{w: w}, st.Body); err != nil && r.Context().Err() == nil {
 		s.log.Warn("stream interrupted", "id", id, "err", err)
 	}
+}
+
+// prefetchTrack warms track metadata, upstream stream resolution, and the
+// progressive disk cache in the background so playback starts immediately.
+func (s *Server) prefetchTrack(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	s.prefetchMu.Lock()
+	if ts, ok := s.prefetchIn[id]; ok && time.Since(ts) < 2*time.Minute {
+		s.prefetchMu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	s.prefetchIn[id] = time.Now()
+	s.prefetchMu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		st, err := s.lib.Open(ctx, id, "bytes=0-1")
+		if err == nil && st != nil && st.Body != nil {
+			_ = st.Body.Close()
+		}
+	}()
+
+	w.WriteHeader(http.StatusAccepted)
 }
 
 func (s *Server) getArtist(w http.ResponseWriter, r *http.Request) {
